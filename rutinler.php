@@ -1,80 +1,97 @@
 <?php
 // ============================================================
-// rutinler.php — Duolingo Tarzı Rutin Takibi & Alışkanlık Yolu
+// rutinler.php — Yatay İnce Satır Alışkanlıklar & Seri Takibi
 // ============================================================
 session_start();
 require_once 'functions.php';
+girisZorunlu(false);
 varsayilanVerileriYukle();
+$_SESSION['aktif_alan'] = 'rutinler';
 
-$bugun = date('Y-m-d');
+$bugun = efektifBugunTarihi();
 $istekMetodu = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 
-// ---- RUTİN TAMAMLAMA / AKSİYONLAR (POST) ----
+// ---- RUTİN EKLEME / TAMAMLAMA / AKSİYONLAR (POST FALLBACK) ----
 if ($istekMetodu === 'POST') {
-    // Rutin tamamla (+1)
-    if (isset($_POST['tamamla_rutin']) && isset($_POST['rutin_id'])) {
-        $id = $_POST['rutin_id'];
-        if (isset($_SESSION['rutinler']) && is_array($_SESSION['rutinler'])) {
-            foreach ($_SESSION['rutinler'] as &$rutin){
-                if (($rutin['id'] ?? '') === $id && empty($rutin['bugun_tamamlandi'])) {
-                    $rutin['bugun_tamamlandi'] = true;
-                    $rutin['toplam_tamamlama'] = (int)($rutin['toplam_tamamlama'] ?? 0) + 1;
+    if (!csrfDogrula($_POST['csrf_token'] ?? '')) {
+        $_SESSION['mesaj'] = 'Güvenlik doğrulaması başarısız oldu. Lütfen sayfayı yenileyip tekrar deneyin.';
+        $_SESSION['mesaj_tur'] = 'hata';
+        header('Location: rutinler.php');
+        exit;
+    }
 
-                    // Yeni streak hesapla
-                    $rutin['streak'] = rutinStreakHesapla($rutin, $bugun);
-
-                    // En uzun streak güncelle
-                    $mevcutEnUzun = (int)($rutin['en_uzun_streak'] ?? 0);
-                    if ($rutin['streak'] > $mevcutEnUzun) {
-                        $rutin['en_uzun_streak'] = $rutin['streak'];
-                    }
-
-                    $rutin['son_tamamlama'] = $bugun;
-
-                    // XP kazandır (rutin tamamlama = Kolay görev + streak bonusu)
-                    $kazanilanXP = xpHesapla('Kolay', true, $rutin['streak']);
-                    $_SESSION['toplam_xp'] = (int)($_SESSION['toplam_xp'] ?? 0) + $kazanilanXP;
-
-                    // Rozet kontrolü
-                    $yeniRozetler = rozetKontrolEt($_SESSION);
-                    $rozetEki = !empty($yeniRozetler) ? ' | 🏆 YENİ BAŞARIM AÇILDI!' : '';
-
-                    $_SESSION['mesaj'] = '🔥 Harika! Rutini tamamladın: +' . $kazanilanXP . ' XP kazandın! (Serin: ' . $rutin['streak'] . ' gün)' . $rozetEki;
-                    $_SESSION['mesaj_tur'] = 'basari';
-                    break;
+    if (isset($_POST['rutin_ekle_form'])) {
+        $kayitTuru = trim((string)($_POST['kayit_turu'] ?? 'iyi'));
+        if ($kayitTuru === 'birakma') {
+            $hazirBirakma = yeniBirakmaHazirla($_POST);
+            if (!empty($hazirBirakma['hata'])) {
+                $_SESSION['mesaj'] = $hazirBirakma['hata'];
+                $_SESSION['mesaj_tur'] = 'hata';
+            } else {
+                $yeniBirakma = $hazirBirakma['birakma'];
+                if (!isset($_SESSION['birakma_sayaclari']) || !is_array($_SESSION['birakma_sayaclari'])) {
+                    $_SESSION['birakma_sayaclari'] = [];
                 }
+                $_SESSION['birakma_sayaclari'][] = $yeniBirakma;
+                $_SESSION['mesaj'] = '"' . $yeniBirakma['baslik'] . '" bırakma sayacı başlatıldı!';
+                $_SESSION['mesaj_tur'] = 'basari';
             }
-            unset($rutin);
+            header('Location: rutinler.php?sekme=birakma');
+            exit;
+        }
+
+        $hazirRutin = yeniRutinHazirla($_POST);
+        if (!empty($hazirRutin['hata'])) {
+            $_SESSION['mesaj'] = $hazirRutin['hata'];
+            $_SESSION['mesaj_tur'] = 'hata';
+        } else {
+            $yeniRutin = $hazirRutin['rutin'];
+            if (!isset($_SESSION['rutinler']) || !is_array($_SESSION['rutinler'])) {
+                $_SESSION['rutinler'] = [];
+            }
+            $_SESSION['rutinler'][] = $yeniRutin;
+            yetenekleriSenkronla();
+            $_SESSION['mesaj'] = '"' . $yeniRutin['baslik'] . '" alışkanlığı eklendi!';
+            $_SESSION['mesaj_tur'] = 'basari';
         }
         header('Location: rutinler.php');
         exit;
     }
 
-    // Streak Dondurma (Freeze) Kullanımı
-    if (isset($_POST['streak_dondur']) && isset($_POST['rutin_id'])) {
-        $id = $_POST['rutin_id'];
-        $kalanKalkan = (int)($_SESSION['dondurma_hakki'] ?? 0);
-
-        if ($kalanKalkan > 0 && isset($_SESSION['rutinler']) && is_array($_SESSION['rutinler'])) {
-            foreach ($_SESSION['rutinler'] as &$rutin) {
-                if (($rutin['id'] ?? '') === $id) {
-                    $_SESSION['dondurma_hakki'] = $kalanKalkan - 1;
-                    $rutin['son_tamamlama'] = date('Y-m-d', strtotime('-1 day'));
-                    $_SESSION['mesaj'] = '❄️ Kalkan Aktif! "' . guvenliCikti($rutin['baslik'] ?? '') . '" serisi dondurularak korundu! Kalan Kalkan: ' . $_SESSION['dondurma_hakki'];
+    if (isset($_POST['boz_birakma']) && isset($_POST['birakma_id'])) {
+        $bId = trim((string)$_POST['birakma_id']);
+        if (isset($_SESSION['birakma_sayaclari']) && is_array($_SESSION['birakma_sayaclari'])) {
+            foreach ($_SESSION['birakma_sayaclari'] as &$kayit) {
+                if (($kayit['id'] ?? '') === $bId) {
+                    birakmaSayaciBozIsle($kayit, $bugun);
+                    $_SESSION['mesaj'] = '"' . ($kayit['baslik'] ?? 'Sayaç') . '" sıfırlandı.';
                     $_SESSION['mesaj_tur'] = 'bilgi';
                     break;
                 }
             }
+            unset($kayit);
+        }
+        header('Location: rutinler.php?sekme=birakma');
+        exit;
+    }
+
+    if (isset($_POST['tamamla_rutin']) && isset($_POST['rutin_id'])) {
+        $id = $_POST['rutin_id'];
+        if (isset($_SESSION['rutinler']) && is_array($_SESSION['rutinler'])) {
+            foreach ($_SESSION['rutinler'] as &$rutin) {
+                if (($rutin['id'] ?? '') === $id && empty($rutin['bugun_tamamlandi'])) {
+                    $sonuc = rutinTamamlamaIsle($rutin, $bugun);
+                    $_SESSION['mesaj'] = $sonuc['mesaj'];
+                    $_SESSION['mesaj_tur'] = $sonuc['mesaj_tur'];
+                    break;
+                }
+            }
             unset($rutin);
-        } else {
-            $_SESSION['mesaj'] = '⚠️ Dondurma kalkanı hakkınız kalmadı!';
-            $_SESSION['mesaj_tur'] = 'hata';
         }
         header('Location: rutinler.php');
         exit;
     }
 
-    // Günlük sıfırlama (yeni gün simülasyonu)
     if (isset($_POST['gunluk_sifirla'])) {
         if (isset($_SESSION['rutinler']) && is_array($_SESSION['rutinler'])) {
             foreach ($_SESSION['rutinler'] as &$rutin) {
@@ -82,56 +99,45 @@ if ($istekMetodu === 'POST') {
             }
             unset($rutin);
         }
-        $_SESSION['mesaj'] = '🔄 Yeni gün başladı! Tüm alışkanlıklar sıfırlandı, hedeflerini tamamla!';
+        $_SESSION['bugun_odullu_rutin'] = 0;
+        $_SESSION['mesaj'] = 'Yeni gün başladı! Tüm alışkanlıklar sıfırlandı, hedeflerini tamamla!';
         $_SESSION['mesaj_tur'] = 'bilgi';
         header('Location: rutinler.php');
         exit;
     }
 }
 
-// ---- KATEGORİ FİLTRESİ (GET) ----
-$kategoriFiltre = $_GET['kategori'] ?? 'tumu';
 $tumRutinler = $_SESSION['rutinler'] ?? [];
-
-$filtrelenmisRutinler = [];
-$mevcutKategoriler = [];
 $bugunTamamlanan = 0;
-$enUzunStreak = 0;
 
 if (is_array($tumRutinler)) {
     foreach ($tumRutinler as $r) {
-        $kat = $r['kategori'] ?? 'Genel';
-        if (!in_array($kat, $mevcutKategoriler)) {
-            $mevcutKategoriler[] = $kat;
-        }
-
         if (!empty($r['bugun_tamamlandi'])) {
             $bugunTamamlanan++;
-        }
-
-        $stk = (int)($r['en_uzun_streak'] ?? $r['streak'] ?? 0);
-        if ($stk > $enUzunStreak) {
-            $enUzunStreak = $stk;
-        }
-
-        if ($kategoriFiltre === 'tumu' || $kat === $kategoriFiltre) {
-            $filtrelenmisRutinler[] = $r;
         }
     }
 }
 
-$toplamRutin = count($tumRutinler);
+$toplamRutin = is_array($tumRutinler) ? count($tumRutinler) : 0;
 $gunlukYuzde = ($toplamRutin > 0) ? round(($bugunTamamlanan / $toplamRutin) * 100) : 0;
-$seviyeBilgi = seviyeHesapla($_SESSION['toplam_xp'] ?? 0);
-$dondurmaHakki = $_SESSION['dondurma_hakki'] ?? 0;
+$hepsiTamamlandi = ($toplamRutin > 0 && $bugunTamamlanan >= $toplamRutin);
+$ikonlar = ['📋','🏋️','📖','💧','💻','🧘','🚶','🎵','✍️','🍎','💤','🧹','📸','🎨','🏃','🧠','🎯','🔥','🚫'];
+$vakitGruplama = !empty($_SESSION['ayarlar']['rutin_vakit_gruplama']);
+$vakitBasliklari = rutinVakitGruplariGetir();
+$siklikEtiketleri = rutinSiklikEtiketleriGetir();
+$kategoriler = kategorileriGetir();
+$birakmaSayaclari = $_SESSION['birakma_sayaclari'] ?? [];
+$toplamBirakma = is_array($birakmaSayaclari) ? count($birakmaSayaclari) : 0;
+$aktifSekme = (($_GET['sekme'] ?? 'iyi') === 'birakma') ? 'birakma' : 'iyi';
+odulLimitleriniKontrolEt();
 ?>
 <!DOCTYPE html>
 <html lang="tr">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Alışkanlıklar & Rutin Yolu — QuestBoard</title>
-    <link rel="stylesheet" href="assets/style.css">
+    <title>Alışkanlıklar &amp; Rutin Yolu — QuestBoard</title>
+    <link rel="stylesheet" href="<?php echo guvenliCikti(varlikUrl('assets/style.css')); ?>">
 </head>
 <body class="sayfa-rutinler">
 
@@ -141,199 +147,263 @@ $dondurmaHakki = $_SESSION['dondurma_hakki'] ?? 0;
 
     <main class="icerik-container">
 
-        <!-- Duolingo Maskot & Motivasyon Bannerı -->
-        <section class="duo-banner-kart">
-            <div class="duo-maskot-buyuk" role="img" aria-label="GLYPH" title="GLYPH">🧭</div>
-            <div class="duo-konusma-kutusu">
-                <div class="duo-konusma-baslik">GLYPH diyor ki:</div>
-                <p class="duo-konusma-metni">
-                    <?php if ($gunlukYuzde >= 100): ?>
-                        🎉 <strong>İnanılmazsın!</strong> Bugünün tüm rutinlerini tamamladın ve serini güvenceye aldın!
-                    <?php elseif ($bugunTamamlanan > 0): ?>
-                        🔥 <strong>Harika ivme!</strong> <?php echo $bugunTamamlanan; ?> rutin bitti, kalan <?php echo ($toplamRutin - $bugunTamamlanan); ?> taneyi de tamamla ve alevi büyüt!
-                    <?php else: ?>
-                        ⚡ <strong>Ateşi söndürme!</strong> Günlük hedefini tamamlamak için ilk rutinine tıkla ve XP'leri topla!
-                    <?php endif; ?>
-                </p>
-            </div>
-        </section>
-
-        <!-- DUOLINGO ÜST ÖZET PANEL -->
-        <section class="ozet-panel">
-            <div class="ozet-kart ozet-toplam">
-                <span class="ozet-ikon">🔁</span>
-                <span class="ozet-deger"><?php echo $toplamRutin; ?></span>
-                <span class="ozet-etiket">Alışkanlık</span>
-            </div>
-            <div class="ozet-kart ozet-tamamlanan">
-                <span class="ozet-ikon">✅</span>
-                <span class="ozet-deger"><?php echo $bugunTamamlanan; ?> / <?php echo $toplamRutin; ?></span>
-                <span class="ozet-etiket">Bugün Biten</span>
-            </div>
-            <div class="ozet-kart ozet-streak">
-                <span class="ozet-ikon">🔥</span>
-                <span class="ozet-deger"><?php echo $enUzunStreak; ?> Gün</span>
-                <span class="ozet-etiket">Rekor Seri</span>
-            </div>
-            <div class="ozet-kart duo-stat-kalkan">
-                <span class="ozet-ikon">🛡️</span>
-                <span class="ozet-deger"><?php echo $dondurmaHakki; ?> Hak</span>
-                <span class="ozet-etiket">Seri Kalkanı</span>
-            </div>
-        </section>
-
-        <!-- Günlük İlerleme Çubuğu -->
-        <div class="gunluk-ilerleme">
-            <div class="gunluk-ilerleme-etiket">
-                Günlük Hedef: <strong>%<?php echo $gunlukYuzde; ?></strong> tamamlandı (<?php echo $bugunTamamlanan; ?>/<?php echo $toplamRutin; ?>)
-            </div>
-            <div class="xp-ilerleme-cubuk">
-                <div class="xp-ilerleme-dolgu gunluk-dolgu" style="width: <?php echo $gunlukYuzde; ?>%;">
-                    %<?php echo $gunlukYuzde; ?>
-                </div>
-            </div>
+        <!-- KOMPAKT 2'Lİ ÜST SEKME -->
+        <div class="rutin-sekme-cubuk" role="tablist" aria-label="Alışkanlık görünüm sekmeleri">
+            <button type="button"
+                    class="rutin-sekme-btn <?php echo ($aktifSekme === 'iyi') ? 'aktif' : ''; ?>"
+                    data-rutin-sekme="iyi"
+                    role="tab"
+                    aria-selected="<?php echo ($aktifSekme === 'iyi') ? 'true' : 'false'; ?>">
+                Alışkanlıklar (<span data-stat="rutin_toplam"><?php echo $toplamRutin; ?></span>)
+            </button>
+            <button type="button"
+                    class="rutin-sekme-btn <?php echo ($aktifSekme === 'birakma') ? 'aktif' : ''; ?>"
+                    data-rutin-sekme="birakma"
+                    role="tab"
+                    aria-selected="<?php echo ($aktifSekme === 'birakma') ? 'true' : 'false'; ?>">
+                Bırakma Sayaçları (<span data-stat="birakma_toplam"><?php echo $toplamBirakma; ?></span>)
+            </button>
         </div>
 
-        <!-- KATEGORİ FİLTRESİ -->
-        <div class="filtre-butonlar rutin-filtre">
-            <a href="rutinler.php" class="filtre-buton <?php echo ($kategoriFiltre === 'tumu') ? 'filtre-aktif' : ''; ?>">
-                Tümü (<?php echo $toplamRutin; ?>)
-            </a>
-            <?php foreach ($mevcutKategoriler as $kat): ?>
-                <a href="rutinler.php?kategori=<?php echo urlencode($kat); ?>"
-                   class="filtre-buton <?php echo ($kategoriFiltre === $kat) ? 'filtre-aktif' : ''; ?>">
-                    <?php echo guvenliCikti($kat); ?>
-                </a>
-            <?php endforeach; ?>
-        </div>
-
-        <!-- DUOLINGO RUTİN KARTLARI (Yol Haritası Tarzı) -->
-        <section class="rutin-grid">
-            <?php if (empty($filtrelenmisRutinler)): ?>
-                <div class="bos-durum">
-                    <div class="bos-durum-ikon glyph-maskot" role="img" aria-label="GLYPH" title="GLYPH">🧭</div>
-                    <h3>Henüz rutin bulunamadı!</h3>
-                    <p>Kendine yeni bir alışkanlık hedefi koy ve macerayı başlat!</p>
-                    <a href="ekle.php?tur=rutin" class="buton buton-birincil">➕ Yeni Rutin Ekle</a>
+        <div id="iyiAliskanlikPanel" <?php echo ($aktifSekme === 'iyi') ? '' : 'hidden'; ?>>
+            <!-- TEK İNCE ÜST ÖZET ŞERİDİ -->
+            <section class="rutin-kompakt-ust" aria-label="Günlük alışkanlık özeti">
+                <div class="rutin-kompakt-satir">
+                    <div class="kompakt-ust-sol">
+                        <span class="kompakt-mini-sayac">
+                            Bugün: <strong><span data-stat="rutin_bugun"><?php echo $bugunTamamlanan; ?></span> / <span data-stat="rutin_toplam"><?php echo $toplamRutin; ?></span></strong> (<span data-stat="rutin_yuzde_metin">%<?php echo $gunlukYuzde; ?></span>)
+                        </span>
+                    </div>
+                    <button type="button" class="buton buton-birincil rutin-ust-ekle-btn" data-rutin-modal-ac data-modal-varsayilan-tur="iyi">
+                        + Alışkanlık Ekle
+                    </button>
                 </div>
-            <?php else: ?>
-                <?php foreach ($filtrelenmisRutinler as $rutin): ?>
+                <div class="rutin-ince-cubuk" role="progressbar" aria-valuenow="<?php echo $gunlukYuzde; ?>" aria-valuemin="0" aria-valuemax="100">
+                    <div class="rutin-ince-dolgu" data-stat-bar="rutin_yuzde" style="width: <?php echo $gunlukYuzde; ?>%;"></div>
+                </div>
+            </section>
+
+            <!-- GÜNÜN TÜM ALIŞKANLIKLARI TAMAMLANDI İNCE ŞERİDİ -->
+            <div class="rutin-tamam-serit" id="rutinTumuBittiKart" <?php echo $hepsiTamamlandi ? '' : 'hidden'; ?>>
+                <span><strong>Bugünlük her şey tamam!</strong> Tüm alışkanlık zincirlerini başarıyla korudun.</span>
+            </div>
+
+            <!-- HAFİF ZİNCİRLEME SONRAKİ ADIM BİLDİRİMİ -->
+            <div class="rutin-zincir-serit" id="rutinZincirBildirim" hidden>
+                <span>Sıradaki adım: <strong id="rutinZincirAd"></strong></span>
+            </div>
+
+            <!-- YATAY İNCE SATIR ALIŞKANLIK LİSTESİ (VAKİT GRUPLU VEYA DÜZ) -->
+            <section class="rutin-satir-liste" id="rutinSatirListe" data-vakit-gruplama="<?php echo $vakitGruplama ? '1' : '0'; ?>">
+                <?php if (empty($tumRutinler)): ?>
+                    <div class="bos-durum-mini">
+                        <div class="bos-durum-mini-metin">
+                            <strong>Henüz alışkanlık yok!</strong>
+                            <span>Küçük bir günlük hedef ekleyerek ilk serini başlat.</span>
+                        </div>
+                        <button type="button" class="buton buton-birincil" data-rutin-modal-ac data-modal-varsayilan-tur="iyi">+ Alışkanlık Ekle</button>
+                    </div>
+                <?php elseif ($vakitGruplama): ?>
                     <?php
-                    $hedefGun = max(1, (int)($rutin['hedef_gun'] ?? 30));
-                    $toplamTamam = (int)($rutin['toplam_tamamlama'] ?? 0);
-                    $ilerlemeYuzde = min(round(($toplamTamam / $hedefGun) * 100), 100);
-                    $tamamlandi = !empty($rutin['bugun_tamamlandi']);
-                    $streak = (int)($rutin['streak'] ?? 0);
-
-                    // SVG dairesel ilerleme matematiği
-                    $yaricap = 50;
-                    $cevre = 2 * M_PI * $yaricap; // ~314.16
-                    $offset = $cevre - ($cevre * ($ilerlemeYuzde / 100));
-
-                    // Seri seviyesine göre Duolingo renkleri
-                    if ($streak >= 14) {
-                        $cemberRenk = '#ffc800'; // Altın sarısı
-                        $cemberGolge = '#e5b400';
-                    } elseif ($streak >= 7) {
-                        $cemberRenk = '#ff9600'; // Ateş turuncusu
-                        $cemberGolge = '#d97f00';
-                    } else {
-                        $cemberRenk = '#ff4b4b'; // Duolingo kırmızısı
-                        $cemberGolge = '#d32f2f';
+                    $gruplar = ['sabah' => [], 'ogle' => [], 'aksam' => [], 'genel' => []];
+                    foreach ($tumRutinler as $rutin) {
+                        $vKod = (string)($rutin['vakit'] ?? 'genel');
+                        if (!isset($gruplar[$vKod])) {
+                            $vKod = 'genel';
+                        }
+                        $gruplar[$vKod][] = $rutin;
                     }
                     ?>
-
-                    <div class="rutin-kart <?php echo $tamamlandi ? 'rutin-kart-tamamlandi' : ''; ?>">
-                        
-                        <!-- Duolingo Ünite Dairesi / SVG Progress -->
-                        <div class="duo-cember-sarmal">
-                            <svg class="duo-svg-cember" viewBox="0 0 120 120">
-                                <!-- Arka plan halkası -->
-                                <circle cx="60" cy="60" r="<?php echo $yaricap; ?>"
-                                        class="duo-cember-bg" stroke-width="10"/>
-                                <!-- Dinamik İlerleme Halkası (Tepeden başlar) -->
-                                <circle cx="60" cy="60" r="<?php echo $yaricap; ?>"
-                                        class="duo-cember-bar"
-                                        stroke="<?php echo $tamamlandi ? '#58cc02' : $cemberRenk; ?>"
-                                        stroke-width="10"
-                                        stroke-dasharray="<?php echo $cevre; ?>"
-                                        stroke-dashoffset="<?php echo $offset; ?>"
-                                        transform="rotate(-90 60 60)"/>
-                            </svg>
-                            <div class="duo-cember-dugme <?php echo $tamamlandi ? 'duo-dugme-tamam' : ''; ?>">
-                                <span class="duo-dugme-ikon"><?php echo $rutin['ikon'] ?? '📋'; ?></span>
+                    <?php foreach ($vakitBasliklari as $vKod => $vEtiket): ?>
+                        <div class="rutin-vakit-grup" data-vakit-grup="<?php echo guvenliCikti($vKod); ?>" <?php echo empty($gruplar[$vKod]) ? 'hidden' : ''; ?>>
+                            <h2 class="rutin-vakit-baslik"><?php echo guvenliCikti($vEtiket); ?></h2>
+                            <div class="rutin-vakit-liste" data-vakit-liste="<?php echo guvenliCikti($vKod); ?>">
+                                <?php foreach ($gruplar[$vKod] as $rutin): ?>
+                                    <?php echo rutinSatirKartiHtmlOlustur($rutin); ?>
+                                <?php endforeach; ?>
                             </div>
                         </div>
+                    <?php endforeach; ?>
+                <?php else: ?>
+                    <?php foreach ($tumRutinler as $rutin): ?>
+                        <?php echo rutinSatirKartiHtmlOlustur($rutin); ?>
+                    <?php endforeach; ?>
+                <?php endif; ?>
+            </section>
 
-                        <!-- Rutin Bilgileri -->
-                        <h3 class="rutin-baslik"><?php echo guvenliCikti($rutin['baslik'] ?? 'İsimsiz Rutin'); ?></h3>
-                        <span class="rutin-kategori">📂 <?php echo guvenliCikti($rutin['kategori'] ?? 'Genel'); ?></span>
+            <!-- Alt Aksiyonlar -->
+            <div class="alt-aksiyon rutin-alt-aksiyonlar">
+                <button type="button" class="buton buton-birincil" data-rutin-modal-ac data-modal-varsayilan-tur="iyi">+ Alışkanlık Ekle</button>
+                <form method="POST" action="rutinler.php" style="display: inline;"
+                      data-onay-mesaj="Tüm rutinlerin bugünkü tamamlama durumu sıfırlanacak. Yeni bir güne geçmek istiyor musun?"
+                      data-onay-btn="Sıfırla">
+                    <?php echo csrfAlaniHtml(); ?>
+                    <input type="hidden" name="gunluk_sifirla" value="1">
+                    <button type="submit" class="buton buton-ikincil">
+                        Günlük Durumu Sıfırla
+                    </button>
+                </form>
+            </div>
+        </div>
 
-                        <!-- Seri Göstergesi -->
-                        <div class="rutin-streak">
-                            🔥 <strong><?php echo $streak; ?></strong> GÜN SERİ
-                        </div>
-
-                        <!-- İstatistik Bilgisi -->
-                        <div class="rutin-istatistik">
-                            <span>🎯 İlerleme: <strong>%<?php echo $ilerlemeYuzde; ?></strong> (<?php echo $toplamTamam; ?>/<?php echo $hedefGun; ?> Gün)</span>
-                            <span>🏆 Rekor: <strong><?php echo (int)($rutin['en_uzun_streak'] ?? 0); ?></strong> Gün</span>
-                        </div>
-
-                        <!-- Aksiyon Butonları (Hatalar Giderildi) -->
-                        <div class="rutin-aksiyonlar">
-                            <?php if (!$tamamlandi): ?>
-                                <form method="POST" action="rutinler.php" style="width: 100%;">
-                                    <input type="hidden" name="rutin_id" value="<?php echo guvenliCikti($rutin['id'] ?? ''); ?>">
-                                    <button type="submit" name="tamamla_rutin" class="buton buton-tamamla" onclick="calDuoSesi('basari')">
-                                        ⚡ +1 TAMAMLA
-                                    </button>
-                                </form>
-                            <?php else: ?>
-                                <div class="rutin-tamamlandi-etiket">
-                                    <span style="font-size: 1.2rem;">🌟</span> BUGÜN TAMAMLANDI!
-                                </div>
-                            <?php endif; ?>
-
-                            <div class="rutin-ikincil-aksiyonlar">
-                                <?php if ($dondurmaHakki > 0 && !$tamamlandi): ?>
-                                    <form method="POST" action="rutinler.php">
-                                        <input type="hidden" name="rutin_id" value="<?php echo guvenliCikti($rutin['id'] ?? ''); ?>">
-                                        <button type="submit" name="streak_dondur" class="buton-ikon duo-btn-kalkan" title="Seriyi dondur ve koru">
-                                            ❄️ Kalkan Kullan
-                                        </button>
-                                    </form>
-                                <?php endif; ?>
-
-                                <!-- Silme Formu -->
-                                <form method="POST" action="sil.php" onsubmit="return confirm('Bu rutini silmek istediğinize emin misiniz?');">
-                                    <input type="hidden" name="tur" value="rutin">
-                                    <input type="hidden" name="id" value="<?php echo guvenliCikti($rutin['id'] ?? ''); ?>">
-                                    <input type="hidden" name="donus" value="rutinler.php">
-                                    <button type="submit" class="buton-sil-kucuk" title="Rutini Sil">
-                                        🗑️ Sil
-                                    </button>
-                                </form>
-                            </div>
-                        </div>
-
+        <div id="birakmaSayacPanel" <?php echo ($aktifSekme === 'birakma') ? '' : 'hidden'; ?>>
+            <section class="rutin-kompakt-ust" aria-label="Bırakma sayaçları özeti">
+                <div class="rutin-kompakt-satir">
+                    <div class="kompakt-ust-sol">
+                        <span class="kompakt-mini-sayac">
+                            Temiz günlerini takip et · Can kaybı yok
+                        </span>
                     </div>
-                <?php endforeach; ?>
-            <?php endif; ?>
-        </section>
+                    <button type="button" class="buton buton-birincil rutin-ust-ekle-btn" data-rutin-modal-ac data-modal-varsayilan-tur="birakma">
+                        + Sayaç Ekle
+                    </button>
+                </div>
+            </section>
 
-        <!-- Alt Aksiyonlar -->
-        <div class="alt-aksiyon rutin-alt-aksiyonlar">
-            <a href="ekle.php?tur=rutin" class="buton buton-birincil">➕ Yeni Rutin Ekle</a>
-            <form method="POST" action="rutinler.php" style="display: inline;">
-                <button type="submit" name="gunluk_sifirla" class="buton buton-ikincil"
-                        onclick="return confirm('Tüm rutinlerin bugünkü tamamlama durumu sıfırlanacak. Yeni bir güne geçmek istiyor musunuz?');">
-                    🔄 Günlük Durumu Sıfırla
-                </button>
-            </form>
+            <section class="rutin-satir-liste" id="birakmaSayacListe">
+                <?php if (empty($birakmaSayaclari)): ?>
+                    <div class="bos-durum-mini">
+                        <div class="bos-durum-mini-metin">
+                            <strong>Henüz bırakma sayacı yok!</strong>
+                            <span>Uzak durmak istediğin bir alışkanlık ekleyerek temiz gün sayacını başlat.</span>
+                        </div>
+                        <button type="button" class="buton buton-birincil" data-rutin-modal-ac data-modal-varsayilan-tur="birakma">+ Sayaç Ekle</button>
+                    </div>
+                <?php else: ?>
+                    <?php foreach ($birakmaSayaclari as $bKayit): ?>
+                        <?php echo birakmaKartiHtmlOlustur($bKayit); ?>
+                    <?php endforeach; ?>
+                <?php endif; ?>
+            </section>
         </div>
 
     </main>
+
+    <!-- SAYFA İÇİ ALIŞKANLIK / BIRAKMA SAYACI EKLEME MODALI -->
+    <div class="qb-modal-arkaplan" id="rutinEkleModal" hidden role="dialog" aria-modal="true" aria-labelledby="rutinEkleModalBaslik">
+        <div class="qb-modal-kutu rutin-ekle-modal-kutu">
+            <div class="qb-modal-ust">
+                <h2 class="qb-modal-baslik" id="rutinEkleModalBaslik">Yeni Alışkanlık Ekle</h2>
+                <button type="button" class="qb-modal-kapat" data-modal-kapat aria-label="Kapat">✕</button>
+            </div>
+            <form method="POST" action="rutinler.php" id="rutinEkleForm" data-ajax="rutin-ekle">
+                <?php echo csrfAlaniHtml(); ?>
+                <div class="rutin-modal-govde">
+                    <div class="rutin-tur-secici" role="radiogroup" aria-label="Alışkanlık türü">
+                        <label class="rutin-tur-secenek">
+                            <input type="radio" name="kayit_turu" value="iyi" checked>
+                            <span>İyi Alışkanlık</span>
+                        </label>
+                        <label class="rutin-tur-secenek">
+                            <input type="radio" name="kayit_turu" value="birakma">
+                            <span>Bırakma Sayacı</span>
+                        </label>
+                    </div>
+
+                    <div class="form-grup">
+                        <label for="rutinModalBaslik" class="form-etiket">Alışkanlık Adı <span class="zorunlu">*</span></label>
+                        <div class="rutin-ad-ikon-satir">
+                            <button type="button"
+                                    class="rutin-ikon-tetik"
+                                    id="rutinIkonTetikBtn"
+                                    aria-haspopup="true"
+                                    aria-expanded="false"
+                                    title="İkon Seç">
+                                <span id="rutinSeciliIkonGosterge">📋</span>
+                                <span class="rutin-ikon-tetik-ok" aria-hidden="true">▾</span>
+                            </button>
+                            <input type="text"
+                                   name="baslik"
+                                   id="rutinModalBaslik"
+                                   class="form-girdi"
+                                   placeholder="Ör: Her Gün 20 Sayfa Kitap Oku"
+                                   maxlength="100"
+                                   autocomplete="off"
+                                   required>
+                        </div>
+                        <div class="rutin-ikon-popover" id="rutinIkonPopover" hidden>
+                            <?php foreach ($ikonlar as $i): ?>
+                                <label class="ikon-secim-item">
+                                    <input type="radio" name="ikon" value="<?php echo $i; ?>" <?php echo ($i === '📋') ? 'checked' : ''; ?>>
+                                    <span class="ikon-secim-gosterge"><?php echo $i; ?></span>
+                                </label>
+                            <?php endforeach; ?>
+                        </div>
+                    </div>
+
+                    <div id="rutinIyiAlanlar">
+                        <div class="form-satir rutin-form-iki-sutun">
+                            <div class="form-grup">
+                                <label for="rutinModalSiklik" class="form-etiket">Sıklık</label>
+                                <select name="siklik" id="rutinModalSiklik" class="form-girdi">
+                                    <?php foreach ($siklikEtiketleri as $sKod => $sAd): ?>
+                                        <option value="<?php echo guvenliCikti($sKod); ?>"><?php echo guvenliCikti($sAd); ?></option>
+                                    <?php endforeach; ?>
+                                </select>
+                            </div>
+                            <div class="form-grup">
+                                <label for="rutinModalKategori" class="form-etiket">Alan (Yetenek)</label>
+                                <select name="kategori" id="rutinModalKategori" class="form-girdi">
+                                    <?php foreach ($kategoriler as $kat): ?>
+                                        <option value="<?php echo guvenliCikti($kat); ?>" <?php echo ($kat === 'Genel') ? 'selected' : ''; ?>>
+                                            <?php echo guvenliCikti($kat); ?>
+                                        </option>
+                                    <?php endforeach; ?>
+                                </select>
+                            </div>
+                        </div>
+
+                        <details class="rutin-gelismis-detay" id="rutinGelismisDetay">
+                            <summary class="rutin-gelismis-baslik">Daha Fazla Seçenek (Vakit, Zincir, Hedef)</summary>
+                            <div class="rutin-gelismis-icerik">
+                                <div class="form-satir rutin-form-iki-sutun">
+                                    <div class="form-grup">
+                                        <label for="rutinModalVakit" class="form-etiket">Vakit</label>
+                                        <select name="vakit" id="rutinModalVakit" class="form-girdi">
+                                            <option value="genel">Genel</option>
+                                            <option value="sabah">Sabah</option>
+                                            <option value="ogle">Öğle</option>
+                                            <option value="aksam">Akşam</option>
+                                        </select>
+                                    </div>
+                                    <div class="form-grup">
+                                        <label for="rutinModalHedefGun" class="form-etiket">Hedef Gün</label>
+                                        <input type="number"
+                                               name="hedef_gun"
+                                               id="rutinModalHedefGun"
+                                               class="form-girdi"
+                                               min="1"
+                                               max="365"
+                                               value="30"
+                                               placeholder="30">
+                                    </div>
+                                </div>
+
+                                <div class="form-grup">
+                                    <label for="rutinModalSonraki" class="form-etiket">Sonraki Adım</label>
+                                    <select name="sonraki_rutin_id" id="rutinModalSonraki" class="form-girdi">
+                                        <option value="">— Yok —</option>
+                                        <?php foreach ($tumRutinler as $rSec): ?>
+                                            <option value="<?php echo guvenliCikti($rSec['id'] ?? ''); ?>">
+                                                <?php echo guvenliCikti(($rSec['ikon'] ?? '📋') . ' ' . ($rSec['baslik'] ?? '')); ?>
+                                            </option>
+                                        <?php endforeach; ?>
+                                    </select>
+                                </div>
+                            </div>
+                        </details>
+                    </div>
+
+                    <div class="kanit-uyari" id="rutinModalUyari" hidden></div>
+                </div>
+
+                <div class="form-aksiyon rutin-modal-alt">
+                    <button type="submit" name="rutin_ekle_form" id="rutinModalSubmitBtn" class="buton buton-birincil">Alışkanlığı Ekle</button>
+                    <button type="button" class="buton buton-ikincil" data-modal-kapat>İptal</button>
+                </div>
+            </form>
+        </div>
+    </div>
 
     <?php include 'includes/footer.php'; ?>
 
